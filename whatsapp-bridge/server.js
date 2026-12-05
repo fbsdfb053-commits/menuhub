@@ -76,7 +76,7 @@ const HANDOFF_MARKER = '\u2063HANDOFF\u2063'
 const SILENT_HANDOFF_MARKER = '\u2063SILENT_HANDOFF\u2063'
 const welcomeStateFile = path.join(AUTH_DIR, 'welcomed-contacts.json')
 const aiUsageFile = path.join(AUTH_DIR, 'ai-usage.json')
-const AI_DAILY_CONTACT_LIMIT = 15
+const AI_DAILY_CONTACT_LIMIT = 60
 const AI_DAILY_RESTAURANT_LIMIT = 1000
 function fortalezaDayKey() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Fortaleza', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
@@ -600,7 +600,7 @@ async function buildIntelligentReply(restaurantId, text, config, senderKey, conv
     const menuLink = restaurant?.slug ? '\nCardápio: ' + baseUrl + '/menu/' + encodeURIComponent(restaurant.slug) : ''
     return 'No momento estamos fora do horário de funcionamento. Confira nosso cardápio.' + menuLink
   } else if (aiPermission.reason === 'restaurant_limit' || aiPermission.reason === 'contact_limit') {
-    return SILENT_HANDOFF_MARKER
+    return HANDOFF_MARKER + 'Vou encaminhar sua mensagem para nossa equipe continuar o atendimento por aqui. 😊'
   }
 
   return humanHelpMessage(restaurant, 'Vou chamar alguém da nossa equipe para confirmar e continuar seu atendimento por aqui.')
