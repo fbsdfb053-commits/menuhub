@@ -1190,12 +1190,29 @@ async function startSession(id) {
     state.socket = sock
     sock.ev.on('creds.update', saveCreds)
     sock.ev.on('messages.upsert', async event => {
+      const messages = event.messages || []
+      log.info({
+        restaurantId: id,
+        eventType: event.type,
+        messageCount: messages.length,
+        incomingCount: messages.filter(message => !message?.key?.fromMe).length,
+        outgoingCount: messages.filter(message => message?.key?.fromMe).length
+      }, 'WhatsApp message event received')
       if (event.type !== 'notify' && event.type !== 'append') return
-      for (const message of event.messages || []) {
+      for (const message of messages) {
         // Mensagens antigas sincronizadas via append não reabrem atendimento.
         // Mensagens próprias de dispositivos vinculados ainda identificam o atendente.
         if (event.type === 'notify' || message?.key?.fromMe) {
-          await handleIncomingMessage(id, sock, message)
+          try {
+            await handleIncomingMessage(id, sock, message)
+          } catch (err) {
+            log.error({
+              err,
+              restaurantId: id,
+              messageId: message?.key?.id,
+              fromMe: Boolean(message?.key?.fromMe)
+            }, 'Failed to process WhatsApp message event')
+          }
         }
       }
     })
