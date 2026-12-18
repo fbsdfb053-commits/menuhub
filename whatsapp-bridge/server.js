@@ -1176,7 +1176,7 @@ function startSessionHealthMonitor(id, sock, phone) {
   state.healthProbeFailures = 0
   state.lastHealthProbeAt = null
   state.lastInboundEventAt = Date.now()
-  const ownNumber = String(phone || sock.user?.id || '').split(':')[0].split('@')[0].replace(/\\D/g, '')
+  const ownNumber = String(phone || sock.user?.id || '').split(':')[0].split('@')[0].replace(/\D/g, '')
   if (!ownNumber) {
     log.warn({ restaurantId: id }, 'WhatsApp health monitor could not identify the connected account number')
     return
