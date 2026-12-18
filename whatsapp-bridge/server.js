@@ -44,6 +44,10 @@ fs.mkdirSync(AUTH_DIR, { recursive: true })
 const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } })
 const sessions = new Map()
 const messageStores = new Map()
+const HEALTH_PROBE_INTERVAL_MS = 90 * 1000
+const HEALTH_PROBE_TIMEOUT_MS = 25 * 1000
+const HEALTH_MAX_FAILED_PROBES = 2
+let bridgeRestartRequested = false
 // Keep retry counters per restaurant across socket reconnects. Baileys' retry
 // protocol window is one hour; a per-socket cache would reset on reconnect.
 const messageRetryCaches = new Map()
@@ -1139,15 +1143,82 @@ function stateFor(id) {
     sessions.set(id, {
       status: 'disconnected', qr: null, qrDataUrl: null, phone: null,
       socket: null, starting: false, lastError: null,
-      reconnectTimer: null, reconnectAttempts: 0, lastDisconnectCode: null
+      reconnectTimer: null, reconnectAttempts: 0, lastDisconnectCode: null,
+      healthTimer: null, healthProbeInFlight: false, healthProbeFailures: 0,
+      lastInboundEventAt: null, lastHealthProbeAt: null
     })
   }
   return sessions.get(id)
 }
 
+function clearSessionHealthMonitor(state) {
+  if (state.healthTimer) clearInterval(state.healthTimer)
+  state.healthTimer = null
+  state.healthProbeInFlight = false
+}
+
+function requestBridgeRestart(reason) {
+  if (bridgeRestartRequested) return
+  bridgeRestartRequested = true
+  log.fatal({ reason }, 'WhatsApp bridge health monitor requested a clean process restart')
+  for (const state of sessions.values()) {
+    clearSessionHealthMonitor(state)
+    if (state.reconnectTimer) clearTimeout(state.reconnectTimer)
+    state.reconnectTimer = null
+  }
+  // Docker's restart policy must bring the bridge back and restore both saved sessions.
+  setTimeout(() => process.exit(1), 1000).unref?.()
+}
+
+function startSessionHealthMonitor(id, sock, phone) {
+  const state = stateFor(id)
+  clearSessionHealthMonitor(state)
+  state.healthProbeFailures = 0
+  state.lastHealthProbeAt = null
+  state.lastInboundEventAt = Date.now()
+  const ownNumber = String(phone || sock.user?.id || '').split(':')[0].split('@')[0].replace(/\D/g, '')
+  if (!ownNumber) {
+    log.warn({ restaurantId: id }, 'WhatsApp health monitor could not identify the connected account number')
+    return
+  }
+
+  state.healthTimer = setInterval(async () => {
+    if (bridgeRestartRequested || state.socket !== sock || state.status !== 'connected' || state.healthProbeInFlight) return
+    state.healthProbeInFlight = true
+    let timeout
+    try {
+      // A successful server response distinguishes an idle restaurant from a deaf socket.
+      await Promise.race([
+        sock.onWhatsApp(ownNumber),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('WhatsApp liveness probe timed out')), HEALTH_PROBE_TIMEOUT_MS)
+        })
+      ])
+      state.healthProbeFailures = 0
+      state.lastHealthProbeAt = Date.now()
+      log.debug({ restaurantId: id }, 'WhatsApp active liveness probe succeeded')
+    } catch (err) {
+      state.healthProbeFailures += 1
+      log.warn({
+        err,
+        restaurantId: id,
+        failures: state.healthProbeFailures,
+        maxFailures: HEALTH_MAX_FAILED_PROBES
+      }, 'WhatsApp active liveness probe failed')
+      if (state.healthProbeFailures >= HEALTH_MAX_FAILED_PROBES) {
+        requestBridgeRestart('active_liveness_probe_failed:' + id)
+      }
+    } finally {
+      if (timeout) clearTimeout(timeout)
+      state.healthProbeInFlight = false
+    }
+  }, HEALTH_PROBE_INTERVAL_MS)
+  state.healthTimer.unref?.()
+}
+
 function scheduleReconnect(id, reason) {
   const state = stateFor(id)
-  if (state.status === 'logged_out' || state.reconnectTimer) return
+  if (bridgeRestartRequested || state.status === 'logged_out' || state.reconnectTimer) return
   state.reconnectAttempts = Math.min((state.reconnectAttempts || 0) + 1, 6)
   const delay = Math.min(2000 * (2 ** (state.reconnectAttempts - 1)), 60000)
   log.warn({ restaurantId: id, reason, attempt: state.reconnectAttempts, retryInMs: delay }, 'WhatsApp reconnect scheduled')
@@ -1162,7 +1233,7 @@ function scheduleReconnect(id, reason) {
 async function startSession(id) {
   const state = stateFor(id)
   // A socket in QR, connecting, or connected state is already an active attempt.
-  if (state.starting || state.socket || state.status === 'connected') return state
+  if (bridgeRestartRequested || state.starting || state.socket || state.status === 'connected') return state
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer)
     state.reconnectTimer = null
@@ -1175,7 +1246,13 @@ async function startSession(id) {
   try {
     const { state: authState, saveCreds } = await useMultiFileAuthState(sessionPath(id))
     let version
-    try { ({ version } = await fetchLatestBaileysVersion()) } catch { version = undefined }
+    try {
+      ({ version } = await fetchLatestBaileysVersion())
+      log.info({ restaurantId: id, version }, 'Fetched current WhatsApp Web version for Baileys')
+    } catch (err) {
+      version = undefined
+      log.warn({ err, restaurantId: id }, 'Could not fetch current WhatsApp Web version; using Baileys default')
+    }
     const sock = makeWASocket({
       ...(version ? { version } : {}),
       auth: authState,
@@ -1190,6 +1267,7 @@ async function startSession(id) {
     state.socket = sock
     sock.ev.on('creds.update', saveCreds)
     sock.ev.on('messages.upsert', async event => {
+      state.lastInboundEventAt = Date.now()
       const messages = event.messages || []
       log.info({
         restaurantId: id,
@@ -1216,6 +1294,8 @@ async function startSession(id) {
         }
       }
     })
+    sock.ev.on('message-receipt.update', () => { state.lastInboundEventAt = Date.now() })
+    sock.ev.on('messages.update', () => { state.lastInboundEventAt = Date.now() })
     sock.ev.on('connection.update', async update => {
       if (update.qr) {
         state.qr = update.qr
@@ -1235,9 +1315,11 @@ async function startSession(id) {
           state.lastDisconnectCode = null
           state.lastError = null
           log.info({ restaurantId: id, phone }, 'WhatsApp session connected and bound to restaurant')
+          startSessionHealthMonitor(id, sock, phone)
         } catch (err) {
           if (state.socket !== sock) return
           state.starting = false
+          clearSessionHealthMonitor(state)
           state.socket = null
           state.status = 'error'
           state.phone = null
@@ -1255,6 +1337,7 @@ async function startSession(id) {
         // Ignore late close events from sockets that have already been replaced.
         if (state.socket !== sock) return
         state.starting = false
+        clearSessionHealthMonitor(state)
         state.socket = null
         const code = update.lastDisconnect?.error?.output?.statusCode ?? null
         state.lastDisconnectCode = code
@@ -1357,6 +1440,7 @@ app.get('/api/whatsapp/:restaurantId/status', async (req, res) => {
 app.post('/api/whatsapp/:restaurantId/logout', async (req, res) => {
   const id = req.restaurantId
   const state = stateFor(id)
+  clearSessionHealthMonitor(state)
   try { await state.socket?.logout() } catch (err) { log.warn({ err }, 'WhatsApp logout failed') }
   try { state.socket?.end(undefined) } catch {}
   fs.rmSync(sessionPath(id), { recursive: true, force: true })
