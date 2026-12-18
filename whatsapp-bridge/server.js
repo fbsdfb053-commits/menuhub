@@ -342,9 +342,11 @@ function resumeConversationForBot(senderKey) {
   log.info({ senderKey }, 'WhatsApp automation explicitly resumed')
 }
 
-function isAdministratorJid(remoteJid) {
-  const phone = String(remoteJid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
-  return phone === ADMINISTRATOR_PHONE
+function isAdministratorJid(...jids) {
+  return jids.some(jid => {
+    const phone = String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+    return phone === ADMINISTRATOR_PHONE
+  })
 }
 
 function pauseConversationForHuman(senderKey, reason = 'manual_message') {
@@ -672,7 +674,7 @@ async function handleIncomingMessage(restaurantId, sock, message) {
   if (!remoteJid || !messageId || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@broadcast')) return
 
   const senderKey = String(restaurantId) + ':' + remoteJid
-  const isAdministrator = isAdministratorJid(remoteJid)
+  const isAdministrator = isAdministratorJid(remoteJid, key.remoteJidAlt, key.senderPn, key.participant)
   const text = messageText(message.message)
 
   // Mensagens próprias registradas pelo BOT são ignoradas. Qualquer mensagem
