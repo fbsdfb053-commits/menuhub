@@ -47,6 +47,7 @@ const messageStores = new Map()
 const HEALTH_PROBE_INTERVAL_MS = 90 * 1000
 const HEALTH_PROBE_TIMEOUT_MS = 25 * 1000
 const HEALTH_MAX_FAILED_PROBES = 2
+const ADMINISTRATOR_PHONE = '5585992438385'
 let bridgeRestartRequested = false
 // Keep retry counters per restaurant across socket reconnects. Baileys' retry
 // protocol window is one hour; a per-socket cache would reset on reconnect.
@@ -339,6 +340,13 @@ function resumeConversationForBot(senderKey) {
   conversationVersions.set(senderKey, (conversationVersions.get(senderKey) || 0) + 1)
   persistHumanHandoffs()
   log.info({ senderKey }, 'WhatsApp automation explicitly resumed')
+}
+
+function isAdministratorJid(...jids) {
+  return jids.some(jid => {
+    const phone = String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+    return phone === ADMINISTRATOR_PHONE
+  })
 }
 
 function pauseConversationForHuman(senderKey, reason = 'manual_message') {
@@ -666,11 +674,16 @@ async function handleIncomingMessage(restaurantId, sock, message) {
   if (!remoteJid || !messageId || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast' || remoteJid.endsWith('@broadcast')) return
 
   const senderKey = String(restaurantId) + ':' + remoteJid
+  const isAdministrator = isAdministratorJid(remoteJid, key.remoteJidAlt, key.senderPn, key.participant)
   const text = messageText(message.message)
 
   // Mensagens próprias registradas pelo BOT são ignoradas. Qualquer mensagem
   // própria desconhecida representa uma intervenção humana.
   if (key.fromMe) {
+    if (isAdministrator) {
+      log.info({ restaurantId, remoteJid }, 'Administrator conversation excluded from human handoff pause')
+      return
+    }
     if (getStoredMessage(restaurantId, messageId)) return
     const outgoingSignature = String(restaurantId) + ':' + String(remoteJid) + ':' + text
     const outgoingInFlight = recentBotOutgoing.get(outgoingSignature)
@@ -688,6 +701,10 @@ async function handleIncomingMessage(restaurantId, sock, message) {
   if (!text && !audioMessage) return
 
   const now = Date.now()
+  if (isAdministrator && humanPausedConversations.has(senderKey)) {
+    resumeConversationForBot(senderKey)
+    log.info({ restaurantId, remoteJid }, 'Administrator message bypassed human handoff pause')
+  }
   if (humanPausedConversations.has(senderKey)) {
     // A returning customer gets a fresh 150-second quiet window, even if the
     // original five-minute attendant timeout would expire sooner.
