@@ -846,6 +846,18 @@ function whatsappJid(value) {
   return digits + '@s.whatsapp.net'
 }
 
+// The Baileys contact lookup can return both the phone JID and its verified
+// WhatsApp LID. For Yamamoto, prefer the LID supplied by WhatsApp itself;
+// using the phone JID was rejected with bad-request in assertSessions.
+function orderNotificationRecipientJid(restaurantId, recipient) {
+  const phoneJid = String(recipient?.jid || '')
+  if (String(restaurantId) !== '2') return phoneJid
+  const lid = String(recipient?.lid || '').trim()
+  if (/^\d+@lid$/.test(lid)) return lid
+  if (/^\d+$/.test(lid)) return lid + '@lid'
+  return phoneJid
+}
+
 function formatOrderCode(id, createdAt) {
   const date = new Date(createdAt || Date.now())
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: 'short' }).formatToParts(date)
@@ -1020,9 +1032,10 @@ async function handleOrderStatusEvent(payload) {
     const text = isInsert
       ? await buildOrderReceiptMessage(order)
       : formatOrderStatusMessage(notification.text, order)
-    const recipientType = String(recipient.jid).split('@')[1] || 'unknown'
-    log.info({ orderId: order.id, restaurantId: order.empresa_id, recipientType }, 'Resolved WhatsApp order recipient')
-    const sent = await sendAndStoreMessage(state.socket, String(order.empresa_id), recipient.jid, { text })
+    const recipientJid = orderNotificationRecipientJid(order.empresa_id, recipient)
+    const recipientType = recipientJid.split('@')[1] || 'unknown'
+    log.info({ orderId: order.id, restaurantId: order.empresa_id, recipientType, hasResolvedLid: Boolean(recipient.lid) }, 'Resolved WhatsApp order recipient')
+    const sent = await sendAndStoreMessage(state.socket, String(order.empresa_id), recipientJid, { text })
     if (!sent?.key?.id) throw new Error('WhatsApp did not return a message ID')
     log.info({ orderId: order.id, restaurantId: order.empresa_id, status: order.status, event: isInsert ? 'receipt' : 'status', messageId: sent.key.id }, 'Order WhatsApp notification accepted by WhatsApp')
   } catch (err) {
@@ -1081,7 +1094,11 @@ function startOrderStatusRealtime() {
         if (previous.includes(String(order.status))) continue
         const eventType = previous.length ? 'UPDATE' : 'INSERT'
         const oldStatus = previous.length ? previous[previous.length - 1] : null
-        await handleOrderStatusEvent({ eventType, old: oldStatus ? { status: oldStatus } : {}, new: order })
+        try {
+          await handleOrderStatusEvent({ eventType, old: oldStatus ? { status: oldStatus } : {}, new: order })
+        } catch (err) {
+          log.error({ err, orderId: order.id, restaurantId: order.empresa_id }, 'WhatsApp order notification reconciliation failed for order')
+        }
       }
     } catch (err) {
       log.error({ err }, 'WhatsApp order notification reconciliation failed')
