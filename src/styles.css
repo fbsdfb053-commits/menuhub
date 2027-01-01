@@ -3050,3 +3050,55 @@ img, video, canvas, svg { max-width: 100%; }
 .admin-brand-logo{display:block;width:166px;height:94px;object-fit:contain;object-position:left center}
 .admin-shell--collapsed .admin-brand-logo{width:54px;height:54px;object-fit:contain}
 @media(max-width:680px){.brand-logo{width:126px;height:40px}.auth-card--login .auth-brand-logo{width:174px;height:108px}}
+
+
+/* QR connection: explicit tracks keep the instructions and controls from competing
+   with the QR code for the same auto-sized grid column. */
+.admin-panel.whatsapp-connect-panel {
+  grid-template-columns: 52px minmax(0, 1fr) minmax(0, 340px);
+  align-items: start;
+}
+.whatsapp-connect-panel > .whatsapp-connect-icon { grid-column: 1; grid-row: 1; }
+.whatsapp-connect-panel > .whatsapp-connect-copy {
+  grid-column: 2 / -1;
+  grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.whatsapp-connect-panel:has(> .whatsapp-qr-wrap) > .whatsapp-connect-copy { grid-column: 2; }
+.whatsapp-connect-panel > .whatsapp-qr-wrap {
+  grid-column: 3;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+  max-width: 340px;
+  margin: 0;
+  box-sizing: border-box;
+  justify-self: end;
+}
+.whatsapp-connect-panel > .whatsapp-connect-actions,
+.whatsapp-connect-panel > .whatsapp-notice,
+.whatsapp-connect-panel > .printer-help,
+.whatsapp-connect-panel > label {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+.whatsapp-connect-panel .whatsapp-connection-status { max-width: 100%; white-space: normal; }
+.whatsapp-connect-panel .whatsapp-status-dot { flex: 0 0 8px; }
+@media (max-width: 1100px) {
+  .admin-panel.whatsapp-connect-panel { grid-template-columns: 52px minmax(0, 1fr); gap: 14px; }
+  .whatsapp-connect-panel:has(> .whatsapp-qr-wrap) > .whatsapp-connect-copy { grid-column: 2; }
+  .whatsapp-connect-panel > .whatsapp-qr-wrap {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-self: center;
+  }
+  .whatsapp-connect-panel > .whatsapp-connect-actions,
+  .whatsapp-connect-panel > .whatsapp-notice,
+  .whatsapp-connect-panel > .printer-help,
+  .whatsapp-connect-panel > label { grid-column: 1 / -1; }
+}
+@media (max-width: 420px) {
+  .admin-panel.whatsapp-connect-panel { grid-template-columns: 42px minmax(0, 1fr); gap: 11px; }
+  .whatsapp-connect-panel > .whatsapp-connect-icon { width: 42px; height: 42px; border-radius: 12px; }
+}
