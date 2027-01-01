@@ -1,0 +1,16 @@
+{
+  "name": "FB3d2y Menu",
+  "short_name": "FB3d2y Menu",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fffaf6",
+  "theme_color": "#183d32",
+  "icons": [
+    {
+      "src": "/fb3d2y-menu-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
