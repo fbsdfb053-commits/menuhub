@@ -575,13 +575,18 @@ async function buildIntelligentReply(restaurantId, text, config, senderKey, conv
     adicionais: ['adicion'],
     adicional: ['adicion']
   }
+  // Category names are user-provided labels, not regular expressions.
+  // Tokenize literally so parentheses, brackets and other punctuation
+  // can never break automatic replies when scanning the menu.
+  const normalizedWords = new Set(normalized.match(/[\p{L}\p{N}]+/gu) || [])
   const category = categories.find(item => {
     const name = normalizeText(item.nome)
-    const words = name.split(/\s+/).filter(word => !['de', 'da', 'do', 'das', 'dos'].includes(word))
+    if (!name) return false
+    const words = (name.match(/[\p{L}\p{N}]+/gu) || []).filter(word => !['de', 'da', 'do', 'das', 'dos'].includes(word))
     if (normalized === name || normalized.includes(name)) return true
-    if (words.some(word => word.length >= 4 && new RegExp('\\b' + word + '\\b').test(normalized))) return true
+    if (words.some(word => word.length >= 4 && normalizedWords.has(word))) return true
     return Object.entries(categoryAliases).some(([alias, fragments]) =>
-      new RegExp('\\b' + alias + '\\b').test(normalized) &&
+      normalizedWords.has(alias) &&
       fragments.some(fragment => name.includes(fragment))
     )
   })
