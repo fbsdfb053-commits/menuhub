@@ -586,17 +586,18 @@ function AdminView({ onBack }: { onBack: () => void }) {
   const sendPrintTerminal=async(content:string,tokenOverride?:string)=>{const token=tokenOverride||terminalToken;if(!token.trim())throw new Error('Cole o código de conexão do Fb3d2y Print.');const response=await fetch('http://127.0.0.1:17832/print',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token.trim()},body:JSON.stringify({content})});const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||'Falha ao enviar para o terminal.');return data.printer as string}
   const testPrintTerminal=async()=>{try{if(!terminalToken.trim())throw new Error('Informe o código de conexão do Fb3d2y Print.');setTerminalStatus('Imprimindo teste…');const destination=await sendPrintTerminal(buildTestReceipt(printerName.trim()||selected?.nome||'FB3d2y Menu'));setTerminalStatus('Conectado');notify('Teste enviado para '+destination+'.')}catch(err){setTerminalStatus('Não conectado');notify(err instanceof Error?err.message:'Falha ao imprimir o teste.',true)}}
   const savePrinterSettings=()=>{if(!selectedId||!terminalToken.trim()){notify('Conecte o Fb3d2y Print antes de salvar.',true);return}window.localStorage.setItem('menuhub-print-'+selectedId,JSON.stringify({name:printerName.trim()||selected?.nome||'Restaurante',terminalToken:terminalToken.trim(),autoPrint,receiptSizes}));notify(autoPrint?'Configurações e tamanhos salvos. Impressão automática ativada neste computador.':'Configurações e tamanhos da notinha salvos neste dispositivo.')}
-  const printOrderWithItems=async(o:AdminOrder):Promise<boolean>=>{
+  const printOrderWithItems=async(o:AdminOrder,remoteTerminalToken?:string):Promise<boolean>=>{
     const cfg=(()=>{try{return JSON.parse(window.localStorage.getItem('menuhub-print-'+(selectedId??''))||'{}') as {name?:string;logo?:string;terminalToken?:string;receiptSizes?:{restaurant?:number;heading?:number;body?:number}}}catch{return {}}})();
     const printSizes={restaurant:Math.min(4,Math.max(1,Number(cfg.receiptSizes?.restaurant??receiptSizes.restaurant))),heading:Math.min(4,Math.max(1,Number(cfg.receiptSizes?.heading??receiptSizes.heading))),body:Math.min(4,Math.max(1,Number(cfg.receiptSizes?.body??receiptSizes.body)))};
-    const activeTerminalToken=cfg.terminalToken||terminalToken;
+    const activeTerminalToken=remoteTerminalToken||cfg.terminalToken||terminalToken;
     const usePrintTerminal=Boolean(activeTerminalToken);
     const directPrint=usePrintTerminal;
     const w=directPrint?null:window.open('','_blank','width=420,height=720');
     if(!directPrint&&!w){notify('Permita pop-ups para imprimir a comanda.',true);return false}
     if(w)w.document.title='Preparando nota';
     let itemLines:{nome:string;quantidade:number;preco?:number;categoria:string;complements?:string[]}[]=[];
-    const {data}=await supabase.from('itens_pedido').select('quantidade,preco_unitario,nome_produto').eq('pedido_id',o.id);
+    const {data,error:itemError}=await supabase.from('itens_pedido').select('quantidade,preco_unitario,nome_produto').eq('pedido_id',o.id);
+    if(remoteTerminalToken&&(itemError||!data?.length)){notify('Não foi possível carregar todos os itens para impressão remota.',true);return false}
     if(data)itemLines=(data as any[]).map(x=>({nome:x.nome_produto??'Produto',quantidade:Number(x.quantidade),preco:Number(x.preco_unitario??0),categoria:'Outros'}));
     const storeName=(selected?.nome||cfg.name||'Restaurante').replace(/[<>]/g,'');
     itemLines=itemLines.map(line=>{
@@ -668,6 +669,59 @@ function AdminView({ onBack }: { onBack: () => void }) {
     w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Pedido '+publicOrderCode+'</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}body{width:54mm;margin:0 auto;font:10px/1.15 Arial,sans-serif;font-weight:600;color:#000;padding:1mm 0}header{text-align:left;border-bottom:1px dashed #000;padding-bottom:3px;margin-bottom:4px}.logo{display:block;width:42px;height:42px;object-fit:contain;image-rendering:pixelated;filter:grayscale(1) contrast(3);margin:8px auto}h1{font-size:19px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:.1px;line-height:1.05;margin:1px 0;overflow-wrap:anywhere;transform:translateX(-2mm)}p{margin:1.5px 0}.row{display:flex;justify-content:space-between;gap:4px;padding:1px 0;border-bottom:0}.row small{display:block;font-size:7px;line-height:1;margin-top:0}.row small.complement{display:block;font-size:7px;font-weight:600;line-height:1;margin:0 0 0 3px;padding:0}.row strong{font-weight:900}.items{border-bottom:1px dashed #000;padding:2px 0;margin-bottom:2px}.total{font-size:12px;font-weight:900;padding:3px 0;border-top:1px dashed #000;border-bottom:1px dashed #000;margin:2px 0}.foot{text-align:center;border-top:1px dashed #000;padding-top:3px;margin-top:3px;font-size:9px}.receipt-title,.receipt-meta{font-weight:900;text-align:center}.receipt-meta{margin-top:6px}.end-meta{font-weight:900;font-size:12px;line-height:1.25;margin-top:4px;padding:2px 4px;border-top:2px solid #000;border-bottom:2px solid #000}.end-meta p{font-weight:900;margin:0;padding:1px 0;border-bottom:1px dashed #000}.end-meta p:last-child{border-bottom:0}</style></head><body><header><h1>'+storeName+'</h1><p class="receipt-title">PEDIDO: '+publicOrderCode+'</p><p>'+new Date(o.criado_em).toLocaleString('pt-BR')+'</p></header><p>Cliente: '+String(o.cliente_nome).replace(/[<>]/g,'')+'</p>'+(o.observacoes?'<p>Obs.: '+String(o.observacoes).replace(/[<>]/g,'')+'</p>':'')+'<div class="items">'+(rows||'<p>Itens indisponíveis para impressão.</p>')+'</div>'+(Number(o.desconto)>0?'<div class="row"><strong>DESCONTO</strong><strong>− '+formatPrice(Number(o.desconto))+'</strong></div>':'')+'<div class="row total"><span>TOTAL</span><span>'+formatPrice(Number(o.total))+'</span></div>'+(o.precisa_troco?'<p>Troco para: '+formatPrice(Number(o.troco_para))+'</p><p><b>Troco: '+formatPrice(Math.max(0,Number(o.troco_para)-Number(o.total)))+'</b></p>':'')+(o.endereco_entrega?'<p>Endereço: '+String(o.endereco_entrega).replace(/[<>]/g,'')+'</p>':'')+'<div class="end-meta"><p><b>TIPO: '+String(o.tipo_entrega).replace(/[<>]/g,'')+'</b></p>'+(o.tipo_entrega==='Entrega'?(o.regiao_entrega==='Outra região'?'<p><b>TAXA DE ENTREGA: A COMBINAR</b></p>':Number(o.taxa_entrega)>0?'<p><b>TAXA DE ENTREGA: '+formatPrice(Number(o.taxa_entrega))+'</b></p>':'<p><b>TAXA DE ENTREGA: NÃO REGISTRADA</b></p>'):'')+'<p><b>PAGAMENTO: '+String(o.forma_pagamento||'Pix').replace(/[<>]/g,'')+'</b></p></div><div class="foot">Obrigado pela preferência!</div><script>window.onload=()=>setTimeout(()=>window.print(),300);window.onafterprint=()=>window.close()</script></body></html>');
     w.document.close();return true
   }
+
+  // The panel on the USB-connected computer is the worker for mobile print requests.
+  // An atomic claim prevents two open browser tabs from printing the same request.
+  useEffect(()=>{
+    if(!session||selectedId===null||!selected)return
+    const id=selectedId
+    let active=true,running=false,lastCleanup=0
+    const pollRemotePrint=async()=>{
+      if(!active||running)return
+      let token=''
+      try{token=String(JSON.parse(window.localStorage.getItem('menuhub-print-'+id)||'{}').terminalToken||'').trim()}catch{return}
+      if(!token)return
+      running=true
+      try{
+        const now=new Date().toISOString()
+        if(Date.now()-lastCleanup>60000){
+          lastCleanup=Date.now()
+          await supabase.from('fb3d2y_remote_print_jobs').update({status:'expired'}).eq('empresa_id',id).eq('status','queued').lte('expires_at',now)
+          // Do not automatically retry an abandoned claim: it may already have reached the spooler.
+          await supabase.from('fb3d2y_remote_print_jobs').update({status:'unconfirmed'}).eq('empresa_id',id).eq('status','processing').lt('claimed_at',new Date(Date.now()-10*60*1000).toISOString())
+        }
+        const {data:jobs,error}=await supabase.from('fb3d2y_remote_print_jobs').select('id,pedido_id').eq('empresa_id',id).eq('status','queued').gt('expires_at',now).order('requested_at').limit(5)
+        if(!active||error||!jobs?.length)return
+        // Leave the request queued if the local print terminal is offline.
+        try{
+          const health=await fetch('http://127.0.0.1:17832/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})
+          if(!health.ok||!(await health.json()).ok)return
+        }catch{return}
+        for(const job of jobs){
+          if(!active)break
+          const {data:claim,error:claimError}=await supabase.from('fb3d2y_remote_print_jobs').update({status:'processing'}).eq('empresa_id',id).eq('id',job.id).eq('status','queued').select('id').maybeSingle()
+          if(claimError||!claim)continue
+          let status:'sent'|'failed'|'unconfirmed'='failed'
+          try{
+            if(active){
+              const {data:order,error:orderError}=await supabase.from('pedidos').select('id,cliente_nome,cliente_whatsapp,total,status,tipo_entrega,endereco_entrega,criado_em,origem,forma_pagamento,observacoes,precisa_troco,troco_para,regiao_entrega,taxa_entrega,desconto,itens_pedido(id,produto_id,nome_produto,quantidade,preco_unitario)').eq('empresa_id',id).eq('id',job.pedido_id).maybeSingle()
+              if(active&&!orderError&&order){
+                status='unconfirmed'
+                if(await printOrderWithItems(order as AdminOrder,token))status='sent'
+              }
+            }
+          }catch{status='unconfirmed'}
+          const {error:finishError}=await supabase.from('fb3d2y_remote_print_jobs').update({status}).eq('empresa_id',id).eq('id',job.id).eq('status','processing')
+          if(finishError)notify('Não foi possível confirmar a solicitação de impressão remota.',true)
+        }
+      }catch{/* Keep pending jobs for the next check. */}finally{running=false}
+    }
+    void pollRemotePrint()
+    const interval=window.setInterval(()=>void pollRemotePrint(),4000)
+    window.addEventListener('online',pollRemotePrint)
+    document.addEventListener('visibilitychange',pollRemotePrint)
+    return()=>{active=false;window.clearInterval(interval);window.removeEventListener('online',pollRemotePrint);document.removeEventListener('visibilitychange',pollRemotePrint)}
+  },[session,selectedId,selected?.nome,cats,items,terminalToken])
   const createCounterOrder=async(e:React.FormEvent<HTMLFormElement>)=>{e.preventDefault();if(!selected)return;const picked=items.filter(p=>(counterQty[p.id]??0)>0);const extras=counterExtras.filter(x=>x.quantidade>0);if(!picked.length&&!extras.length){notify('Adicione pelo menos um produto ou item avulso.',true);return}const unitPrice=(p:AdminProduct)=>{const raw=counterPrices[p.id];return raw===undefined||raw.trim()===''?Number(p.preco):Number(raw.replace(',','.'))};if(picked.some(p=>!Number.isFinite(unitPrice(p))||unitPrice(p)<0)||extras.some(x=>!x.nome.trim()||!Number.isFinite(x.preco)||x.preco<0)){notify('Confira os nomes e preços dos itens.',true);return}const deliveryFee=counterType==='Entrega'?Number(counterDeliveryFee.replace(',','.')):0;if(!Number.isFinite(deliveryFee)||deliveryFee<0||deliveryFee>5000){notify('Informe uma taxa de entrega válida.',true);return}if(counterType==='Entrega'&&counterAddress.trim().length<5){notify('Informe o endereço de entrega.',true);return}const rows=[...picked.map(p=>({produto_id:p.id,nome_produto:p.nome,quantidade:counterQty[p.id],preco_unitario:unitPrice(p)})),...extras.map(x=>({produto_id:null,nome_produto:x.nome.trim(),quantidade:x.quantidade,preco_unitario:x.preco}))];const subtotal=rows.reduce((sum,row)=>sum+row.preco_unitario*row.quantidade,0)+deliveryFee;const discount=Number(counterDiscount.replace(',','.'));if(!Number.isFinite(discount)||discount<0||discount>subtotal){notify('O desconto deve ser um valor válido e não pode ultrapassar o total do pedido.',true);return}setBusy(true);try{const {data,error}=await supabase.rpc('salvar_pedido_com_desconto',{p_empresa_id:selected.id,p_pedido_id:editingOrder?.id??null,p_nome:counterName.trim()||'Cliente balcão',p_whatsapp:counterPhone.trim(),p_tipo_entrega:counterType,p_endereco:counterAddress.trim(),p_forma_pagamento:counterPayment,p_taxa_entrega:deliveryFee,p_itens:rows,p_desconto:discount});if(error)throw new Error(error.message);setEditingOrder(null);setCounterName('');setCounterPhone('');setCounterAddress('');setCounterType('Retirada');setCounterDeliveryFee('0');setCounterDiscount('0');setCounterPayment('Dinheiro');setCounterQty({});setCounterPrices({});setCounterExtras([]);setCounterExtraName('');setCounterExtraPrice('');setCounterSearch('');await loadDetails(selected.id);setActiveTab('orders');notify(editingOrder?'Pedido atualizado por completo. Nenhum item foi perdido.':'Pedido de balcão registrado com sucesso.')}catch(err){notify(err instanceof Error?err.message:'Não foi possível salvar o pedido. Nenhum item anterior foi removido.',true)}finally{setBusy(false)}}
   const loadTabsAndWaiters=async(id:number)=>{const [w,t]=await Promise.all([supabase.from('garcons').select('id,nome,telefone,ativo').eq('empresa_id',id).order('nome'),supabase.from('comandas').select('id,mesa,garcom_id,status,observacoes,created_at,closed_at,garcons(nome),itens_comanda(id,produto_nome,quantidade,preco_unitario)').eq('empresa_id',id).order('created_at',{ascending:false})]);if(w.error||t.error){notify('Para usar Comandas e garçons, execute o arquivo supabase/09_comandas_garcons.sql no Supabase de teste.',true);return}setWaiters((w.data??[]) as any);setTabs((t.data??[]) as any)}
   useEffect(()=>{if(session&&selectedId!==null&&activeTab==='tabs')void loadTabsAndWaiters(selectedId)},[session,selectedId,activeTab])
@@ -732,7 +786,7 @@ function AdminView({ onBack }: { onBack: () => void }) {
       <section className="admin-panel">
         <div className="panel-heading"><div><h2>FB3d2y Menu</h2><p>Gerencie seu cardápio e pedidos pelo celular.</p></div></div>
         <div className="fbprint-download-grid">
-          <a className="fbprint-download-card" href="https://github.com/fbsdfb053-commits/menuhub/releases/download/v1.3.6/app-release.apk"><span className="fbprint-platform-icon" style={{background:'#eaf7ec',color:'#23834a'}}><svg className="app-android-logo" viewBox="0 0 48 48" role="img" aria-label="Android"><path fill="currentColor" d="M14.2 10.2 11.4 5.5a1 1 0 0 1 1.7-1l3 5a18 18 0 0 1 15.8 0l3-5a1 1 0 1 1 1.7 1l-2.8 4.7A16 16 0 0 1 42 24H6a16 16 0 0 1 8.2-13.8ZM15 17a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6Zm18 0a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6ZM6 26h36v5a4 4 0 0 1-4 4h-1v7a2 2 0 0 1-4 0v-7H15v7a2 2 0 0 1-4 0v-7h-1a4 4 0 0 1-4-4v-5Z"/></svg></span><span><strong>Android</strong><small>APK · versão 1.3.6 · Atualização de 17/11/2026</small></span><Download size={19}/></a>
+          <a className="fbprint-download-card" href="/api/download-android"><span className="fbprint-platform-icon" style={{background:'#eaf7ec',color:'#23834a'}}><svg className="app-android-logo" viewBox="0 0 48 48" role="img" aria-label="Android"><path fill="currentColor" d="M14.2 10.2 11.4 5.5a1 1 0 0 1 1.7-1l3 5a18 18 0 0 1 15.8 0l3-5a1 1 0 1 1 1.7 1l-2.8 4.7A16 16 0 0 1 42 24H6a16 16 0 0 1 8.2-13.8ZM15 17a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6Zm18 0a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6ZM6 26h36v5a4 4 0 0 1-4 4h-1v7a2 2 0 0 1-4 0v-7H15v7a2 2 0 0 1-4 0v-7h-1a4 4 0 0 1-4-4v-5Z"/></svg></span><span><strong>Android</strong><small>APK · última versão publicada</small></span><Download size={19}/></a>
         </div>
       </section>
       <section className="admin-panel fbprint-downloads">
@@ -744,7 +798,7 @@ function AdminView({ onBack }: { onBack: () => void }) {
         </div>
       </section>
     </div>}
-     {activeTab==='printer'&&<div className="admin-content"><div className="admin-heading"><div><span className="eyebrow">comprovantes</span><h1>Configurações de impressora</h1><p>Personalize o cabeçalho das notas térmicas deste restaurante.</p></div></div>{!selected?<section className="admin-panel">Selecione ou crie um restaurante primeiro.</section>:<section className="admin-panel printer-settings-form"><div className="qz-panel"><div className="panel-heading"><div><span className="eyebrow">sistema oficial de impressão</span><h2>Fb3d2y Print</h2></div><span className={terminalStatus==='Conectado'?'qz-status qz-status--connected':'qz-status'}>{terminalStatus}</span></div><p className="printer-help">Abra o Fb3d2y Print no computador, selecione sua impressora e informe o código de conexão. Funciona no Windows e no Lubuntu.</p><label>Código de conexão do terminal<input type="password" autoComplete="off" value={terminalToken} onChange={e=>setTerminalToken(e.target.value)} placeholder="Cole o código mostrado no Fb3d2y Print"/></label><label>Nome que sairá na nota<input value={printerName} onChange={e=>setPrinterName(e.target.value)} placeholder={selected.nome}/></label><label className="admin-check-label"><input type="checkbox" checked={autoPrint} onChange={e=>setAutoPrint(e.target.checked)}/> Imprimir automaticamente quando chegar pedido novo</label><div className="qz-actions"><button className="primary-button" type="button" onClick={()=>void connectPrintTerminal()}><Printer size={16}/> Testar conexão</button><button className="secondary-button" type="button" onClick={()=>void testPrintTerminal()} disabled={!terminalToken.trim()}>Imprimir teste</button><button className="primary-button" type="button" onClick={savePrinterSettings} disabled={!terminalToken.trim()}>Salvar configurações</button></div></div></section>}</div>}
+     {activeTab==='printer'&&<div className="admin-content"><div className="admin-heading"><div><span className="eyebrow">comprovantes</span><h1>Configurações de impressora</h1><p>Personalize as notas térmicas. Mantenha o painel e o FB3D2Y Print abertos neste computador para receber impressões solicitadas pelo celular.</p></div></div>{!selected?<section className="admin-panel">Selecione ou crie um restaurante primeiro.</section>:<section className="admin-panel printer-settings-form"><div className="qz-panel"><div className="panel-heading"><div><span className="eyebrow">sistema oficial de impressão</span><h2>Fb3d2y Print</h2></div><span className={terminalStatus==='Conectado'?'qz-status qz-status--connected':'qz-status'}>{terminalStatus}</span></div><p className="printer-help">Abra o Fb3d2y Print no computador, selecione sua impressora e informe o código de conexão. Funciona no Windows e no Lubuntu.</p><label>Código de conexão do terminal<input type="password" autoComplete="off" value={terminalToken} onChange={e=>setTerminalToken(e.target.value)} placeholder="Cole o código mostrado no Fb3d2y Print"/></label><label>Nome que sairá na nota<input value={printerName} onChange={e=>setPrinterName(e.target.value)} placeholder={selected.nome}/></label><label className="admin-check-label"><input type="checkbox" checked={autoPrint} onChange={e=>setAutoPrint(e.target.checked)}/> Imprimir automaticamente quando chegar pedido novo</label><div className="qz-actions"><button className="primary-button" type="button" onClick={()=>void connectPrintTerminal()}><Printer size={16}/> Testar conexão</button><button className="secondary-button" type="button" onClick={()=>void testPrintTerminal()} disabled={!terminalToken.trim()}>Imprimir teste</button><button className="primary-button" type="button" onClick={savePrinterSettings} disabled={!terminalToken.trim()}>Salvar configurações</button></div></div></section>}</div>}
     </main></div>
 }
 type SalesPeriod = 1 | 7 | 30 | 90
