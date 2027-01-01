@@ -1270,8 +1270,13 @@ async function startSession(id) {
       version = undefined
       log.warn({ err, restaurantId: id }, 'Could not fetch current WhatsApp Web version; using Baileys default')
     }
+    // Yamamoto repeatedly opens its socket without receiving the offline
+    // notification completion event. Skip optional initial metadata queries
+    // only for this affected account, not for other restaurant sessions.
+    const recoverInitialSync = String(id) === '2'
     const sock = makeWASocket({
       ...(version ? { version } : {}),
+      ...(recoverInitialSync ? { fireInitQueries: false, shouldSyncHistoryMessage: () => false } : {}),
       auth: authState,
       logger: log.child({ restaurantId: id }),
       printQRInTerminal: false,
@@ -1282,6 +1287,23 @@ async function startSession(id) {
       getMessage: async key => getMessageForRetry(id, key)
     })
     state.socket = sock
+    let initialSyncComplete = false
+    let initialSyncTimer = null
+    const clearInitialSyncTimer = () => {
+      if (initialSyncTimer) clearTimeout(initialSyncTimer)
+      initialSyncTimer = null
+    }
+    if (recoverInitialSync) {
+      log.info({ restaurantId: id }, 'Targeted WhatsApp initial sync recovery enabled')
+      // Distinguishes a missing WebSocket message frame from a Baileys
+      // decryption/event-buffer problem without logging message contents.
+      sock.ws?.on?.('CB:message', node => {
+        if (state.socket !== sock) return
+        const from = String(node?.attrs?.from || '')
+        if (!(from.endsWith('@s.whatsapp.net') || from.endsWith('@lid'))) return
+        log.info({ restaurantId: id, offline: Boolean(node?.attrs?.offline) }, 'WhatsApp private message frame received')
+      })
+    }
     sock.ev.on('creds.update', saveCreds)
     sock.ev.on('messages.upsert', async event => {
       state.lastInboundEventAt = Date.now()
@@ -1314,6 +1336,12 @@ async function startSession(id) {
     sock.ev.on('message-receipt.update', () => { state.lastInboundEventAt = Date.now() })
     sock.ev.on('messages.update', () => { state.lastInboundEventAt = Date.now() })
     sock.ev.on('connection.update', async update => {
+      if (state.socket !== sock) return
+      if (recoverInitialSync && update.receivedPendingNotifications === true) {
+        initialSyncComplete = true
+        clearInitialSyncTimer()
+        log.info({ restaurantId: id }, 'WhatsApp initial offline sync completed')
+      }
       if (update.qr) {
         state.qr = update.qr
         try { state.qrDataUrl = await QRCode.toDataURL(update.qr, { width: 280, margin: 2 }) } catch { state.qrDataUrl = null }
@@ -1333,6 +1361,24 @@ async function startSession(id) {
           state.lastError = null
           log.info({ restaurantId: id, phone }, 'WhatsApp session connected and bound to restaurant')
           startSessionHealthMonitor(id, sock, phone)
+          if (recoverInitialSync && !initialSyncComplete) {
+            clearInitialSyncTimer()
+            initialSyncTimer = setTimeout(() => {
+              initialSyncTimer = null
+              if (state.socket !== sock || state.status !== 'connected' || initialSyncComplete) return
+              try {
+                // Baileys starts buffering with saved credentials and normally
+                // releases the buffer on receivedPendingNotifications. Do not
+                // keep live events trapped forever when that marker is absent.
+                const buffering = sock.ev.isBuffering?.() === true
+                const flushed = buffering && sock.ev.flush?.() === true
+                log.warn({ restaurantId: id, buffering, flushed }, 'WhatsApp initial offline sync completion missing; checked event buffer')
+              } catch (err) {
+                log.error({ err, restaurantId: id }, 'WhatsApp initial sync recovery failed')
+              }
+            }, 30_000)
+            initialSyncTimer.unref?.()
+          }
         } catch (err) {
           if (state.socket !== sock) return
           state.starting = false
@@ -1351,6 +1397,7 @@ async function startSession(id) {
         }
       }
       if (update.connection === 'close') {
+        clearInitialSyncTimer()
         // Ignore late close events from sockets that have already been replaced.
         if (state.socket !== sock) return
         state.starting = false
